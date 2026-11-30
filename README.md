@@ -7,7 +7,7 @@ bucket, checked against a SHA-256 digest, and optionally cached for later runs.
 ## Usage
 
 ```yaml
-- uses: crossplane-contrib/setup-crossplane-action@<commit-sha> # v1.0.0
+- uses: crossplane-contrib/setup-crossplane-action@<commit-sha> # v0.2.0
   with:
     version: v2.5.0
 ```
@@ -23,7 +23,7 @@ release bucket, since the checksum comes from the same place. For stronger
 guarantees, pin the digest yourself:
 
 ```yaml
-- uses: crossplane-contrib/setup-crossplane-action@<commit-sha> # v1.0.0
+- uses: crossplane-contrib/setup-crossplane-action@<commit-sha> # v0.2.0
   with:
     version: v2.5.0
     # From https://cli.crossplane.io/stable/v2.5.0/bin/linux_amd64/crossplane.sha256
@@ -43,7 +43,7 @@ strategy:
         checksum: 6e0e00370fce82299b931fabee8559eed8a79446172ceb2c24c6d1d76f76fb8c # darwin_arm64
 runs-on: ${{ matrix.runner }}
 steps:
-  - uses: crossplane-contrib/setup-crossplane-action@<commit-sha> # v1.0.0
+  - uses: crossplane-contrib/setup-crossplane-action@<commit-sha> # v0.2.0
     with:
       version: v2.5.0
       checksum: ${{ matrix.checksum }}
