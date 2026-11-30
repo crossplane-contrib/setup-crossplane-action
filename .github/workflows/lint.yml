@@ -1,0 +1,83 @@
+name: Lint
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Run actionlint
+        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        with:
+          args: -color
+
+  # actionlint runs shellcheck on workflow run: blocks but not on the composite
+  # action, so extract the action's scripts and lint them separately.
+  shellcheck:
+    runs-on: ubuntu-latest
+    env:
+      YQ_IMAGE: mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2
+      SHELLCHECK_IMAGE: koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Run shellcheck on action.yaml
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/action-scripts"
+          mkdir -p "${out}"
+
+          # One file per step that has a run: block, named after the step id.
+          docker run --rm -v "${PWD}:/work:ro" -w /work "${YQ_IMAGE}" \
+            -o=json '[.runs.steps[] | select(has("run")) | {"id": .id, "shell": .shell, "run": .run}]' \
+            action.yaml > "${out}/steps.json"
+          count="$(jq length "${out}/steps.json")"
+          [[ "${count}" -gt 0 ]] || { echo "::error::no run: steps found in action.yaml"; exit 1; }
+          for i in $(seq 0 $((count - 1))); do
+            id="$(jq -r ".[${i}].id // \"step-${i}\"" "${out}/steps.json")"
+            shell="$(jq -r ".[${i}].shell" "${out}/steps.json")"
+            [[ "${shell}" == bash ]] || { echo "::error::step ${id} uses shell '${shell}'; only bash is linted"; exit 1; }
+            jq -r ".[${i}].run" "${out}/steps.json" > "${out}/${id}.sh"
+            echo "Extracted step '${id}'"
+          done
+
+          cd "${out}"
+          docker run --rm -v "${out}:/mnt:ro" -w /mnt "${SHELLCHECK_IMAGE}" \
+            --shell=bash --severity=style --format=gcc ./*.sh
+
+  zizmor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          version: 1.32.0
+          advanced-security: "false"
+          annotations: "true"
