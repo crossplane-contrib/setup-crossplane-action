@@ -53,7 +53,7 @@ steps:
 
 | Name | Default | Description |
 |---|---|---|
-| `version` | `v2.5.0` | Exact CLI version to install, e.g. `v2.5.0`. `current` and `latest` are rejected. |
+| `version` | See [`action.yaml`](action.yaml) | Exact CLI version to install, e.g. `v2.5.0`. `current` and `latest` are rejected. The default is a recent release that Renovate keeps up to date; set this explicitly for reproducible builds. |
 | `channel` | `stable` | Release channel, e.g. `stable` or `master`. |
 | `checksum` | `""` | SHA-256 of the binary for this runner's platform. When empty, the upstream `.sha256` file is used. |
 | `cache` | `true` | Cache the binary with `actions/cache`. |
