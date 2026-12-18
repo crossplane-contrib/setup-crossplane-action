@@ -16,10 +16,19 @@ inputs:
 
   checksum:
     description: |
-      Optional SHA-256 of the Crossplane CLI binary for this runner's platform.
-      When set, the binary must match it. When empty, the binary is verified
-      against the `.sha256` file published next to it upstream.
+      Optional SHA-256 of the Crossplane CLI binary (not the compressed bundle)
+      for this runner's platform. When set, the binary must match it. When
+      empty, the binary is verified against the `.sha256` file published with
+      it upstream.
     default: ""
+
+  compressed:
+    description: |
+      Whether to download the compressed `.tar.gz` bundle instead of the raw
+      binary (`true` or `false`). The bundle is about a third of the size. Its
+      own `.sha256` is checked before it is unpacked. Releases before v1.18.0
+      have no bundles, so the raw binary is downloaded for them.
+    default: "true"
 
   cache:
     description: Whether to cache the binary with actions/cache (`true` or `false`).
@@ -55,6 +64,7 @@ runs:
         INPUT_CHANNEL: ${{ inputs.channel }}
         INPUT_CHECKSUM: ${{ inputs.checksum }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_COMPRESSED: ${{ inputs.compressed }}
         RUNNER_OS_NAME: ${{ runner.os }}
         RUNNER_ARCH_NAME: ${{ runner.arch }}
       run: |
@@ -88,6 +98,11 @@ runs:
           *) fail "cache must be 'true' or 'false' (got '${INPUT_CACHE}')" ;;
         esac
 
+        case "${INPUT_COMPRESSED}" in
+          true|false) ;;
+          *) fail "compressed must be 'true' or 'false' (got '${INPUT_COMPRESSED}')" ;;
+        esac
+
         # --- platform -----------------------------------------------------------
         case "${RUNNER_OS_NAME}/${RUNNER_ARCH_NAME}" in
           Linux/X64)     platform=linux_amd64 ;;
@@ -114,6 +129,28 @@ runs:
         fi
         url="https://${host}/${INPUT_CHANNEL}/${version}/bin/${platform}/${upstream_name}${exe}"
 
+        # From v1.18.0 each release also has a bundle/ directory holding a
+        # .tar.gz of the binary and its .sha256, with a .sha256 of the archive
+        # next to it. Older releases have neither, so they use the raw binary.
+        # Releases before v1.18.0 publish no .sha256 either, so they can only be
+        # verified against a pinned checksum.
+        pre_v1_18=false
+        (( major < 1 || (major == 1 && minor < 18) )) && pre_v1_18=true
+        if [[ "${pre_v1_18}" == true && -z "${checksum}" ]]; then
+          fail "${version} predates v1.18.0 and has no published .sha256; set the 'checksum' input to the binary's SHA-256"
+        fi
+
+        bundle_url=""
+        if [[ "${INPUT_COMPRESSED}" == true ]]; then
+          if [[ "${pre_v1_18}" == true ]]; then
+            echo "::notice title=setup-crossplane::${version} has no compressed bundle; downloading the raw binary"
+          elif [[ "${upstream_name}" == crank ]]; then
+            bundle_url="https://${host}/${INPUT_CHANNEL}/${version}/bundle/${platform}/crank.tar.gz"
+          else
+            bundle_url="https://${host}/${INPUT_CHANNEL}/${version}/bundle/${platform}/crossplane-cli.tar.gz"
+          fi
+        fi
+
         # --- install location ---------------------------------------------------
         temp="${RUNNER_TEMP}"
         if command -v cygpath >/dev/null 2>&1; then
@@ -125,6 +162,8 @@ runs:
           echo "version=${version}"
           echo "checksum=${checksum}"
           echo "url=${url}"
+          echo "bundle-url=${bundle_url}"
+          echo "member=${upstream_name}${exe}"
           echo "temp=${temp}"
           echo "dir=${dir}"
           echo "bin=${dir}/crossplane${exe}"
@@ -146,6 +185,8 @@ runs:
         VERSION: ${{ steps.resolve.outputs.version }}
         CHECKSUM: ${{ steps.resolve.outputs.checksum }}
         URL: ${{ steps.resolve.outputs.url }}
+        BUNDLE_URL: ${{ steps.resolve.outputs.bundle-url }}
+        MEMBER: ${{ steps.resolve.outputs.member }}
         TEMP_DIR: ${{ steps.resolve.outputs.temp }}
         DIR: ${{ steps.resolve.outputs.dir }}
         BIN: ${{ steps.resolve.outputs.bin }}
@@ -175,20 +216,56 @@ runs:
           fi
         }
 
+        # First line of a .sha256 file, lowercased. Upstream files hold just the
+        # digest, but tolerate the "<digest>  <name>" form as well.
+        digest_in() { awk 'NR==1 {print tolower($1)}'; }
+
         # Pick the file to verify: a cached binary, or a fresh download that is
         # staged outside the install dir until it has been verified.
         downloaded=false
+        bundled=""
         if [[ "${CACHE_HIT}" == "true" ]]; then
           echo "Using cached binary ${BIN}"
           candidate="${BIN}"
+          source="cached ${BIN}"
           [[ -f "${candidate}" ]] || fail "cache hit but ${BIN} is missing"
         else
           staging="$(mktemp -d "${TEMP_DIR}/setup-crossplane-dl.XXXXXX")"
           trap 'rm -rf "${staging}"' EXIT
           candidate="${staging}/crossplane"
-          echo "Downloading ${URL}"
-          fetch --output "${candidate}" "${URL}" \
-            || fail "failed to download ${URL}; check that ${VERSION} exists on this channel"
+          source="${URL}"
+          if [[ -n "${BUNDLE_URL}" ]]; then
+            echo "Downloading ${BUNDLE_URL}"
+            fetch --output "${staging}/bundle.tar.gz" "${BUNDLE_URL}" \
+              || fail "failed to download ${BUNDLE_URL}; check that ${VERSION} exists on this channel"
+
+            # Check the archive before unpacking it, whether or not the binary's
+            # checksum is pinned.
+            bundle_expected="$(fetch "${BUNDLE_URL}.sha256" | digest_in)" \
+              || fail "failed to download ${BUNDLE_URL}.sha256"
+            [[ "${bundle_expected}" =~ ^[0-9a-f]{64}$ ]] \
+              || fail "${BUNDLE_URL}.sha256 is not a SHA-256 digest: '${bundle_expected}'"
+            bundle_actual="$(sha256_of "${staging}/bundle.tar.gz")"
+            [[ "${bundle_actual}" == "${bundle_expected}" ]] \
+              || fail "checksum mismatch for ${BUNDLE_URL}: expected ${bundle_expected}, got ${bundle_actual}"
+            echo "Bundle SHA-256 OK: ${bundle_actual}"
+
+            # Extract only the binary and its .sha256, into their own directory
+            # because the member can share the candidate's name. Relative paths
+            # keep GNU tar on Windows from reading a "C:" prefix as a remote host.
+            mkdir "${staging}/unpacked"
+            (cd "${staging}/unpacked" && tar -xzf ../bundle.tar.gz "${MEMBER}" "${MEMBER}.sha256") \
+              || fail "failed to unpack ${MEMBER} from ${BUNDLE_URL}"
+            mv -f "${staging}/unpacked/${MEMBER}" "${candidate}"
+            source="${MEMBER} from ${BUNDLE_URL}"
+            bundled="$(digest_in < "${staging}/unpacked/${MEMBER}.sha256")"
+            [[ "${bundled}" =~ ^[0-9a-f]{64}$ ]] \
+              || fail "${MEMBER}.sha256 in ${BUNDLE_URL} is not a SHA-256 digest: '${bundled}'"
+          else
+            echo "Downloading ${URL}"
+            fetch --output "${candidate}" "${URL}" \
+              || fail "failed to download ${URL}; check that ${VERSION} exists on this channel"
+          fi
           downloaded=true
         fi
 
@@ -196,8 +273,11 @@ runs:
         if [[ -n "${CHECKSUM}" ]]; then
           expected="${CHECKSUM}"
           echo "Verifying against the pinned checksum input"
+        elif [[ -n "${bundled}" ]]; then
+          expected="${bundled}"
+          echo "::notice title=setup-crossplane::Verified against upstream ${BUNDLE_URL}.sha256 and the binary's .sha256 inside it. Set the 'checksum' input to pin a known-good digest."
         else
-          expected="$(fetch "${URL}.sha256" | awk 'NR==1 {print tolower($1)}')" \
+          expected="$(fetch "${URL}.sha256" | digest_in)" \
             || fail "failed to download ${URL}.sha256"
           echo "::notice title=setup-crossplane::Verified against upstream ${URL}.sha256. Set the 'checksum' input to pin a known-good digest."
         fi
@@ -206,7 +286,7 @@ runs:
         actual="$(sha256_of "${candidate}")"
         if [[ "${actual}" != "${expected}" ]]; then
           rm -f "${candidate}"
-          fail "checksum mismatch for ${URL}: expected ${expected}, got ${actual}"
+          fail "checksum mismatch for ${source}: expected ${expected}, got ${actual}"
         fi
         echo "SHA-256 OK: ${actual}"
 
