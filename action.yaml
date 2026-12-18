@@ -250,13 +250,15 @@ runs:
               || fail "checksum mismatch for ${BUNDLE_URL}: expected ${bundle_expected}, got ${bundle_actual}"
             echo "Bundle SHA-256 OK: ${bundle_actual}"
 
-            # Extract only the binary and its .sha256. Relative paths keep GNU
-            # tar on Windows from reading a "C:" prefix as a remote host.
-            (cd "${staging}" && tar -xzf bundle.tar.gz "${MEMBER}" "${MEMBER}.sha256") \
+            # Extract only the binary and its .sha256, into their own directory
+            # because the member can share the candidate's name. Relative paths
+            # keep GNU tar on Windows from reading a "C:" prefix as a remote host.
+            mkdir "${staging}/unpacked"
+            (cd "${staging}/unpacked" && tar -xzf ../bundle.tar.gz "${MEMBER}" "${MEMBER}.sha256") \
               || fail "failed to unpack ${MEMBER} from ${BUNDLE_URL}"
-            mv -f "${staging}/${MEMBER}" "${candidate}"
+            mv -f "${staging}/unpacked/${MEMBER}" "${candidate}"
             source="${MEMBER} from ${BUNDLE_URL}"
-            bundled="$(digest_in < "${staging}/${MEMBER}.sha256")"
+            bundled="$(digest_in < "${staging}/unpacked/${MEMBER}.sha256")"
             [[ "${bundled}" =~ ^[0-9a-f]{64}$ ]] \
               || fail "${MEMBER}.sha256 in ${BUNDLE_URL} is not a SHA-256 digest: '${bundled}'"
           else
