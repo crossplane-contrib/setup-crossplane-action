@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   install:
-    name: "Install ${{ matrix.version }} on ${{ matrix.os }}"
+    name: "Install ${{ matrix.version }} on ${{ matrix.os }} (compressed: ${{ matrix.compressed }})"
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -50,6 +50,27 @@ jobs:
           - v2.1.3
           # Published to cli.crossplane.io as "crossplane".
           - v2.5.0
+        compressed:
+          - "true"
+        include:
+          # The raw binary instead of the bundle.
+          - os: ubuntu-latest
+            version: v2.5.0
+            compressed: "false"
+          - os: macos-latest
+            version: v2.5.0
+            compressed: "false"
+          - os: windows-latest
+            version: v2.5.0
+            compressed: "false"
+          # Releases before v1.18.0 have no bundle and no .sha256, so the
+          # action falls back to the raw binary and needs a pinned checksum.
+          # v1.17.6 is the latest v1.17 release.
+          - os: ubuntu-latest
+            version: v1.17.6
+            compressed: "true"
+            # sha256sum of https://releases.crossplane.io/stable/v1.17.6/bin/linux_amd64/crank
+            checksum: cd927525c29666fbff9f722642919f4afb392a9e21da7dffc0244f330df91562
 
     steps:
       - name: Checkout code
@@ -75,6 +96,8 @@ jobs:
         uses: ./
         with:
           version: ${{ matrix.version }}
+          compressed: ${{ matrix.compressed }}
+          checksum: ${{ matrix.checksum || '' }}
           cache: "false"
 
       - name: Assert installation
@@ -183,6 +206,20 @@ jobs:
             version: v2.5.0
             channel: ../stable
             checksum: ""
+          - name: invalid compressed
+            version: v2.5.0
+            channel: stable
+            checksum: ""
+            compressed: "yes"
+          - name: pre-v1.18 without checksum
+            version: v1.17.6
+            channel: stable
+            checksum: ""
+          - name: wrong checksum, raw binary
+            version: v2.5.0
+            channel: stable
+            checksum: "0000000000000000000000000000000000000000000000000000000000000000"
+            compressed: "false"
 
     steps:
       - name: Checkout code
@@ -198,6 +235,7 @@ jobs:
           version: ${{ matrix.version }}
           channel: ${{ matrix.channel }}
           checksum: ${{ matrix.checksum }}
+          compressed: ${{ matrix.compressed || 'true' }}
           cache: "false"
 
       - name: Assert the action failed and left nothing behind
